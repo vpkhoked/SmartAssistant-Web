@@ -55,7 +55,7 @@ const refreshDashboard=async()=>{
     const state=d.revoked_at?'Revoked':(d.approved?'Approved':'Pending approval');
     return '<div style="padding:12px 0;border-top:1px solid var(--line)"><strong>'+esc(d.device_name)+'</strong> <span class="muted small">· '+state+'</span><div class="muted small">Last seen: '+esc(d.last_seen_at?new Date(d.last_seen_at).toLocaleString():'Never')+' · OCR: '+esc(s?(s.ocr_running?'Running':'Stopped'):'No report')+' · Page: '+esc(s?.detected_page||'—')+'</div></div>'
   }).join(''):'No devices registered yet. Add an approved device using the SQL onboarding instructions.';
-  const {data:events,eventError}=await client.from('smartassistant_device_events').select('event_type,app_version,detected_page,error_code,created_at,smartassistant_devices(device_name)').order('created_at',{ascending:false}).limit(20);
+  const {data:events,error:eventError}=await client.from('smartassistant_device_events').select('event_type,app_version,detected_page,error_code,created_at,smartassistant_devices(device_name)').order('created_at',{ascending:false}).limit(20);
   $('eventList').innerHTML=eventError?'<span class="error">Could not load events.</span>':(events?.length?events.map(e=>'<div style="padding:9px 0;border-top:1px solid var(--line)"><strong>'+esc(e.event_type.replaceAll('_',' '))+'</strong> <span class="muted small">· '+esc(e.smartassistant_devices?.device_name||'Device')+'</span><div class="muted small">'+esc(new Date(e.created_at).toLocaleString())+' · '+esc(e.detected_page||'')+(e.error_code?' · '+esc(e.error_code):'')+'</div></div>').join(''):'No events received yet.');
   $('lastRefresh').textContent='Updated '+new Date().toLocaleTimeString();
 };
