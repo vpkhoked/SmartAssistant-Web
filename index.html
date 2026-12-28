@@ -19,9 +19,11 @@
 <form id="newPasswordForm" class="hidden"><label for="newPassword">New password (at least 8 characters)</label><input class="field" id="newPassword" type="password" autocomplete="new-password" minlength="8" required><label for="confirmPassword">Confirm new password</label><input class="field" id="confirmPassword" type="password" autocomplete="new-password" minlength="8" required><button class="btn" id="savePasswordBtn">Save password</button></form>
 <div id="message" class="notice hidden" role="status"></div></section>
 <section id="blocked" class="card hidden"><h2>Owner access not enabled</h2><p>Your email is authenticated, but it has not been added to the dashboard owner allowlist. Signing in alone does not grant access.</p><p class="muted small">Complete the one-time owner setup using the private SQL instructions in <code>supabase/owner-setup.sql</code>. Then sign out and sign in again.</p><button class="btn" id="blockedSignout">Sign out</button></section>
-<section id="dashboard" class="hidden"><div class="top"><div><h1>Overview</h1><p class="muted">Authenticated owner session</p></div><button class="btn" id="signout">Sign out</button></div>
-<div class="grid"><article class="card"><div class="muted small">Android device</div><div class="metric">Not connected</div><div class="muted small">Awaiting authenticated device telemetry</div></article><article class="card"><div class="muted small">OCR engine</div><div class="metric">No data</div><div class="muted small">No live heartbeat received</div></article><article class="card"><div class="muted small">Detected page</div><div class="metric">—</div><div class="muted small">Not reported</div></article><article class="card"><div class="muted small">App version</div><div class="metric">—</div><div class="muted small">Not reported</div></article></div>
-<article class="card"><h2>Live monitoring is not connected yet</h2><p class="muted">This dashboard deliberately shows no simulated OCR, booking, passenger, or device data. Device registration and a server-validated telemetry endpoint are still to be implemented.</p></article></section>
+<section id="dashboard" class="hidden"><div class="top"><div><h1>Overview</h1><p class="muted">Authenticated owner session · <span id="lastRefresh">Waiting for data</span></p></div><div><button class="btn secondary" id="refreshNow">Refresh</button> <button class="btn" id="signout">Sign out</button></div></div>
+<div class="grid"><article class="card"><div class="muted small">Android device</div><div class="metric" id="deviceMetric">No device</div><div class="muted small" id="deviceSub">No approved device heartbeat</div></article><article class="card"><div class="muted small">OCR engine</div><div class="metric" id="ocrMetric">No data</div><div class="muted small" id="ocrSub">Waiting for telemetry</div></article><article class="card"><div class="muted small">Detected page</div><div class="metric" id="pageMetric">—</div><div class="muted small" id="pageSub">Not reported</div></article><article class="card"><div class="muted small">App version</div><div class="metric" id="versionMetric">—</div><div class="muted small" id="versionSub">Not reported</div></article></div>
+<article class="card"><div class="top"><h2>Registered devices</h2><span class="muted small">Owner-only</span></div><div id="deviceList" class="muted">Loading device registry…</div></article>
+<article class="card"><h2>Recent activity</h2><div id="eventList" class="muted">No events loaded.</div></article>
+<article class="card"><h2>Privacy</h2><p class="muted">Only app version, OCR running/stopped state, detected page label, limited error codes and heartbeat timestamps are stored. Passenger details, booking information, OTPs, screenshots and raw OCR text are never accepted by this endpoint.</p></article></section>
 <footer>SmartAssistant · Private owner dashboard · No passenger details, OTPs, screenshots, or OCR text are collected by this website.</footer>
 </div>
 <script>
@@ -33,13 +35,37 @@ const $=id=>document.getElementById(id), client=window.supabase.createClient(SUP
 const say=(t,bad=false)=>{const n=$('message');n.textContent=t;n.classList.remove('hidden');n.classList.toggle('error',bad)};
 const busy=(id,on)=>$(id).disabled=on;
 const setMode=mode=>{const pass=mode==='password';$('passwordForm').classList.toggle('hidden',!pass);$('sendForm').classList.toggle('hidden',pass);$('verifyForm').classList.add('hidden');$('passwordTab').setAttribute('aria-pressed',String(pass));$('codeTab').setAttribute('aria-pressed',String(!pass));$('passwordTab').classList.toggle('secondary',!pass);$('codeTab').classList.toggle('secondary',pass);$('message').classList.add('hidden')};
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let refreshHandle=null;
+const refreshDashboard=async()=>{
+  const {data:devices,error}=await client.from('smartassistant_devices')
+    .select('device_id,device_name,approved,last_seen_at,revoked_at,smartassistant_device_status(app_version,ocr_running,detected_page,status,error_code,updated_at)')
+    .order('created_at',{ascending:false});
+  if(error){$('deviceList').textContent='Unable to load devices: '+error.message;return}
+  const rows=devices||[], active=rows.filter(d=>d.approved&&!d.revoked_at);
+  const latest=active.map(d=>Array.isArray(d.smartassistant_device_status)?d.smartassistant_device_status[0]:d.smartassistant_device_status).filter(Boolean).sort((a,b)=>new Date(b.updated_at)-new Date(a.updated_at))[0];
+  $('deviceMetric').textContent=active.length?active.length+' approved':'No approved device';
+  $('deviceSub').textContent=active.length+' registered · '+rows.filter(d=>d.revoked_at).length+' revoked';
+  $('ocrMetric').textContent=latest?(latest.ocr_running?'Running':'Stopped'):'No data';
+  $('ocrSub').textContent=latest?(latest.status==='error'?'Error reported':latest.status):'Waiting for telemetry';
+  $('pageMetric').textContent=latest?.detected_page||'—';$('pageSub').textContent=latest?'Last status update':'Not reported';
+  $('versionMetric').textContent=latest?.app_version||'—';$('versionSub').textContent=latest?'Reported by Android app':'Not reported';
+  $('deviceList').innerHTML=rows.length?rows.map(d=>{
+    const s=Array.isArray(d.smartassistant_device_status)?d.smartassistant_device_status[0]:d.smartassistant_device_status;
+    const state=d.revoked_at?'Revoked':(d.approved?'Approved':'Pending approval');
+    return '<div style="padding:12px 0;border-top:1px solid var(--line)"><strong>'+esc(d.device_name)+'</strong> <span class="muted small">· '+state+'</span><div class="muted small">Last seen: '+esc(d.last_seen_at?new Date(d.last_seen_at).toLocaleString():'Never')+' · OCR: '+esc(s?(s.ocr_running?'Running':'Stopped'):'No report')+' · Page: '+esc(s?.detected_page||'—')+'</div></div>'
+  }).join(''):'No devices registered yet. Add an approved device using the SQL onboarding instructions.';
+  const {data:events,eventError}=await client.from('smartassistant_device_events').select('event_type,app_version,detected_page,error_code,created_at,smartassistant_devices(device_name)').order('created_at',{ascending:false}).limit(20);
+  $('eventList').innerHTML=eventError?'<span class="error">Could not load events.</span>':(events?.length?events.map(e=>'<div style="padding:9px 0;border-top:1px solid var(--line)"><strong>'+esc(e.event_type.replaceAll('_',' '))+'</strong> <span class="muted small">· '+esc(e.smartassistant_devices?.device_name||'Device')+'</span><div class="muted small">'+esc(new Date(e.created_at).toLocaleString())+' · '+esc(e.detected_page||'')+(e.error_code?' · '+esc(e.error_code):'')+'</div></div>').join(''):'No events received yet.');
+  $('lastRefresh').textContent='Updated '+new Date().toLocaleTimeString();
+};
 const show=async(session)=>{
 $('login').classList.add('hidden');$('blocked').classList.add('hidden');$('dashboard').classList.add('hidden');
 if(!session){$('login').classList.remove('hidden');$('connection').textContent='Secure sign-in required';return}
 $('connection').textContent='Signed in · '+session.user.email;
 const {data,error}=await client.from('dashboard_owners').select('email').eq('email',session.user.email).maybeSingle();
 if(error){$('login').classList.remove('hidden');say('Owner access check failed. Confirm the owner setup SQL and try again. Details: '+error.message,true);return}
-if(data){$('dashboard').classList.remove('hidden')}else{$('blocked').classList.remove('hidden')}
+if(data){$('dashboard').classList.remove('hidden');await refreshDashboard();if(refreshHandle)clearInterval(refreshHandle);refreshHandle=setInterval(()=>{if(!$('dashboard').classList.contains('hidden'))refreshDashboard()},15000)}else{$('blocked').classList.remove('hidden');if(refreshHandle)clearInterval(refreshHandle)}
 };
 $('passwordTab').onclick=()=>setMode('password');$('codeTab').onclick=()=>setMode('code');
 $('passwordForm').addEventListener('submit',async e=>{e.preventDefault();busy('passwordBtn',true);try{const {data,error}=await client.auth.signInWithPassword({email:$('emailPassword').value.trim(),password:$('password').value});if(error)throw error;await show(data.session)}catch(err){say(err.message||'Password sign-in failed.',true)}finally{busy('passwordBtn',false)}});
@@ -48,7 +74,7 @@ $('sendForm').addEventListener('submit',async e=>{e.preventDefault();busy('sendB
 $('verifyForm').addEventListener('submit',async e=>{e.preventDefault();busy('verifyBtn',true);try{const {data,error}=await client.auth.verifyOtp({email:$('email').value.trim(),token:$('otp').value.trim(),type:'email'});if(error)throw error;await show(data.session)}catch(err){say(err.message||'Code verification failed.',true)}finally{busy('verifyBtn',false)}});
 $('newPasswordForm').addEventListener('submit',async e=>{e.preventDefault();const p=$('newPassword').value;if(p!==$('confirmPassword').value){say('The passwords do not match.',true);return}busy('savePasswordBtn',true);try{const {error}=await client.auth.updateUser({password:p});if(error)throw error;$('newPasswordForm').classList.add('hidden');say('Password updated. You can now sign in with your email and password.');await show((await client.auth.getSession()).data.session)}catch(err){say(err.message||'Could not update password.',true)}finally{busy('savePasswordBtn',false)}});
 const out=async()=>{await client.auth.signOut();$('verifyForm').classList.add('hidden');$('newPasswordForm').classList.add('hidden');$('otp').value='';$('password').value='';setMode('password');await show(null)};
-$('signout').onclick=out;$('blockedSignout').onclick=out;
+$('signout').onclick=out;$('blockedSignout').onclick=out;$('refreshNow').onclick=refreshDashboard;
 client.auth.getSession().then(({data})=>show(data.session));
 client.auth.onAuthStateChange((event,session)=>{if(event==='PASSWORD_RECOVERY'){$('login').classList.remove('hidden');$('passwordForm').classList.add('hidden');$('sendForm').classList.add('hidden');$('verifyForm').classList.add('hidden');$('newPasswordForm').classList.remove('hidden');$('connection').textContent='Set a new password';say('Choose a new password for your account.')}else if(!session){$('dashboard').classList.add('hidden');$('blocked').classList.add('hidden');$('login').classList.remove('hidden')}});
 })();
