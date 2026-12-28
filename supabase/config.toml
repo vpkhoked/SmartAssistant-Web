@@ -1,0 +1,2 @@
+[functions.device-telemetry]
+verify_jwt = false
